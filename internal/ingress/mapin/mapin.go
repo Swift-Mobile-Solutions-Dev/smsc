@@ -304,8 +304,14 @@ func (s *Server) toMessage(r *Request) (*ingress.Message, int) {
 		Destination: sub.DA.Digits, DestTON: sub.DA.TON, DestNPI: sub.DA.NPI,
 		TPDU: ui, RPDA: da, RPOA: oa, Received: time.Now(),
 	}
-	th := sha256.Sum256(ui)
-	m.DedupeKey = strconv.FormatUint(uint64(r.InvokeID), 10) + "|" + hex.EncodeToString(th[:])
+	// The key binds the subscriber identity (IMSI, RP-OA/MSISDN) and RP-DA to
+	// the invoke ID and TPDU, so identical TPDUs from different subscribers
+	// never collide while a retransmitted invoke still dedupes.
+	h := sha256.New()
+	for _, f := range []string{r.IMSI, r.SMRPOA, r.MSISDN, r.SMRPDA, r.SMRPUI} {
+		h.Write([]byte(strconv.Itoa(len(f)) + ":" + strings.ToLower(f) + "|"))
+	}
+	m.DedupeKey = strconv.FormatUint(uint64(r.InvokeID), 10) + "|" + hex.EncodeToString(h.Sum(nil))
 	if len(oa) > 0 {
 		ton, npi, d, err := ParseAddressString(oa)
 		if err != nil {

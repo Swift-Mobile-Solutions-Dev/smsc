@@ -48,6 +48,9 @@ type Message struct {
 	// address octets when the ingress had them.
 	RPDA, RPOA []byte
 
+	// DLRCallbackURL is validated at ingress but not yet carried into
+	// queue.Message by QueueSink; DLR callback delivery is deferred to a
+	// follow-up (as are RPDA/RPOA and originator/destination TON/NPI).
 	DLRCallbackURL string
 	Received       time.Time
 }

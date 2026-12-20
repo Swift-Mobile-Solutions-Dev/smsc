@@ -50,19 +50,28 @@ type Config struct {
 	// AllowInsecureCallbacks permits http:// and private-address DLR
 	// callback URLs (tests only).
 	AllowInsecureCallbacks bool
-	RetryAfter             int // seconds, default 30
-	Logger                 *slog.Logger
-	Drops                  *ingress.Drops
-	Now                    func() time.Time
+	// MaxIdempotencyKeys caps tracked keys (default 100000); beyond it
+	// keyed requests get 503 until entries expire.
+	MaxIdempotencyKeys int
+	RetryAfter         int // seconds, default 30
+	Logger             *slog.Logger
+	Drops              *ingress.Drops
+	Now                func() time.Time
 }
 
 // Handler is the HTTP handler for POST submissions.
 type Handler struct {
 	cfg Config
 
-	mu   sync.Mutex
-	seen map[string]seenEntry
+	mu        sync.Mutex
+	seen      map[string]seenEntry
+	nextSweep time.Time
 }
+
+const (
+	sweepInterval         = time.Minute
+	defaultMaxIdempotency = 100000
+)
 
 type seenEntry struct {
 	id      string
@@ -76,6 +85,9 @@ func New(cfg Config) (*Handler, error) {
 	}
 	if cfg.IdempotencyTTL <= 0 {
 		cfg.IdempotencyTTL = 24 * time.Hour
+	}
+	if cfg.MaxIdempotencyKeys <= 0 {
+		cfg.MaxIdempotencyKeys = defaultMaxIdempotency
 	}
 	if cfg.RetryAfter <= 0 {
 		cfg.RetryAfter = 30
@@ -210,7 +222,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if key != "" {
 		dedupKey = sponsor + "\x00" + key
 		// Reserve before accepting so concurrent retries cannot both enqueue.
-		if id, dup := h.reserve(dedupKey, m.ID); dup {
+		id, dup, full := h.reserve(dedupKey, m.ID)
+		if full {
+			h.cfg.Drops.Inc(ingress.ProtoHTTP, "idempotency_full")
+			h.reply(w, http.StatusServiceUnavailable, result{Error: "idempotency tracker full"}, "Retry-After", strconv.Itoa(h.cfg.RetryAfter))
+			return
+		}
+		if dup {
 			h.reply(w, http.StatusOK, result{MessageID: id, Duplicate: true})
 			return
 		}
@@ -238,20 +256,28 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // reserve records id under k, or returns the ID already recorded.
-func (h *Handler) reserve(k, id string) (existing string, dup bool) {
+// The tracker is capped; when full of live keys it fails closed (full=true).
+func (h *Handler) reserve(k, id string) (existing string, dup, full bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	now := h.cfg.Now()
-	for kk, e := range h.seen { // opportunistic expiry keeps the map bounded
-		if !e.expires.After(now) {
-			delete(h.seen, kk)
-		}
+	if e, ok := h.seen[k]; ok && e.expires.After(now) {
+		return e.id, true, false
 	}
-	if e, ok := h.seen[k]; ok {
-		return e.id, true
+	// Sweep expired entries only when at the cap or at most once per interval.
+	if len(h.seen) >= h.cfg.MaxIdempotencyKeys || !now.Before(h.nextSweep) {
+		for kk, e := range h.seen {
+			if !e.expires.After(now) {
+				delete(h.seen, kk)
+			}
+		}
+		h.nextSweep = now.Add(sweepInterval)
+	}
+	if _, ok := h.seen[k]; !ok && len(h.seen) >= h.cfg.MaxIdempotencyKeys {
+		return "", false, true
 	}
 	h.seen[k] = seenEntry{id: id, expires: now.Add(h.cfg.IdempotencyTTL)}
-	return "", false
+	return "", false, false
 }
 
 func (h *Handler) release(k string) {
