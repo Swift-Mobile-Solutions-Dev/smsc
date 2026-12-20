@@ -20,8 +20,6 @@ import (
 // TLVReceiptedMessageID is receipted_message_id (SMPP 3.4 §5.3.2.12).
 const TLVReceiptedMessageID uint16 = 0x001E
 
-const maxCorrelations = 100000
-
 // DLR is a delivery receipt correlated to the originating delivery.
 type DLR struct {
 	DeliveryID string // empty when the receipt is unknown
@@ -52,6 +50,13 @@ type Config struct {
 	// rejected (fail-closed).
 	Sponsor func(name string) (policy.Sponsor, bool)
 	OnDLR   func(DLR)
+	// CorrelationTTL bounds how long a message_id stays correlatable (default
+	// 24h); MaxCorrelations caps the table (default 100000, oldest evicted).
+	CorrelationTTL  time.Duration
+	MaxCorrelations int
+	// ReceiptGrace is how long a receipt for an unknown message_id is held in
+	// case it raced ahead of the submit_sm_resp bookkeeping (default 2s).
+	ReceiptGrace time.Duration
 }
 
 type session struct {
@@ -72,8 +77,12 @@ type Pool struct {
 	sess []*session
 	rr   atomic.Uint32
 
-	cmu  sync.Mutex
-	corr map[string]string // remote message_id -> delivery id
+	cmu     sync.Mutex
+	corr    map[string]corrEntry // remote message_id -> delivery id
+	order   []corrKey            // insertion (= expiry) order for eviction
+	seq     uint64
+	pending map[string]*pendingReceipt // receipts awaiting remember
+	now     func() time.Time
 
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -107,8 +116,18 @@ func New(ctx context.Context, cfg Config) (*Pool, error) {
 	if cfg.ReconnectMax < cfg.ReconnectMin {
 		cfg.ReconnectMax = 30 * time.Second
 	}
+	if cfg.CorrelationTTL <= 0 {
+		cfg.CorrelationTTL = defaultCorrelationTTL
+	}
+	if cfg.MaxCorrelations <= 0 {
+		cfg.MaxCorrelations = defaultMaxCorrelations
+	}
+	if cfg.ReceiptGrace <= 0 {
+		cfg.ReceiptGrace = defaultReceiptGrace
+	}
 	ctx, cancel := context.WithCancel(ctx)
-	p := &Pool{cfg: cfg, corr: map[string]string{}, cancel: cancel}
+	p := &Pool{cfg: cfg, corr: map[string]corrEntry{}, pending: map[string]*pendingReceipt{},
+		now: time.Now, cancel: cancel}
 	for i := 0; i < cfg.Sessions; i++ {
 		s := &session{sem: make(chan struct{}, cfg.Window)}
 		p.sess = append(p.sess, s)
@@ -127,6 +146,7 @@ func (p *Pool) Close() {
 		}
 	}
 	p.wg.Wait()
+	p.stopPending()
 }
 
 // run keeps one session bound, reconnecting with capped exponential backoff.
@@ -261,18 +281,6 @@ func classify(err error) error {
 	return egress.Transientf(err, "smpp submit")
 }
 
-func (p *Pool) remember(remote, delivery string) {
-	if remote == "" || delivery == "" {
-		return
-	}
-	p.cmu.Lock()
-	defer p.cmu.Unlock()
-	if len(p.corr) >= maxCorrelations {
-		return // bounded; the receipt will surface uncorrelated
-	}
-	p.corr[remote] = delivery
-}
-
 // onDeliver handles deliver_sm: delivery receipts are parsed and correlated.
 func (p *Pool) onDeliver(sm *smpp.SM) uint32 {
 	if sm.ESMClass&0x3C != 0x04 { // not a delivery receipt
@@ -286,15 +294,17 @@ func (p *Pool) onDeliver(sm *smpp.SM) uint32 {
 		return smpp.StatusOK
 	}
 	p.cmu.Lock()
-	id := p.corr[remote]
+	id := p.lookupLocked(remote)
 	dlr := DLR{DeliveryID: id, RemoteID: remote, Stat: stat}
 	if id != "" && dlr.Final() {
 		delete(p.corr, remote)
 	}
-	p.cmu.Unlock()
-	if p.cfg.OnDLR != nil {
-		p.cfg.OnDLR(dlr)
+	if id == "" && p.bufferLocked(dlr) {
+		p.cmu.Unlock()
+		return smpp.StatusOK // emitted by remember or after ReceiptGrace
 	}
+	p.cmu.Unlock()
+	p.emit(dlr)
 	return smpp.StatusOK
 }
 

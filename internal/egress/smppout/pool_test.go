@@ -257,7 +257,10 @@ func TestNoSessionIsTransient(t *testing.T) {
 func TestDLRCorrelation(t *testing.T) {
 	f := newFake(t)
 	got := make(chan DLR, 4)
-	p := newPool(t, f, func(c *Config) { c.OnDLR = func(d DLR) { got <- d } })
+	p := newPool(t, f, func(c *Config) {
+		c.OnDLR = func(d DLR) { got <- d }
+		c.ReceiptGrace = 20 * time.Millisecond
+	})
 	res, err := p.Send(context.Background(), delivery("any", "15550100"))
 	if err != nil {
 		t.Fatal(err)

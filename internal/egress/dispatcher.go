@@ -9,6 +9,7 @@ import (
 	"github.com/Swift-Mobile-Solutions-Dev/roaming-core/pkg/logging"
 
 	"github.com/Swift-Mobile-Solutions-Dev/smsc/internal/lcr"
+	"github.com/Swift-Mobile-Solutions-Dev/smsc/internal/policy"
 )
 
 // Router yields the ordered peer list for a request.
@@ -25,6 +26,31 @@ type Dispatcher struct {
 	App    Sender
 	Logger *slog.Logger
 	Rand   func() float64
+	// Sponsor resolves the ingress sponsor for CLI policy. It is required:
+	// with no resolver every delivery is rejected (fail-closed).
+	Sponsor func(name string) (policy.Sponsor, bool)
+}
+
+// applyCLI enforces the sponsor CLI policy once for every egress protocol and
+// returns a copy of d carrying the permitted (possibly rewritten) originator.
+func (x *Dispatcher) applyCLI(d *Delivery) (*Delivery, error) {
+	if x.Sponsor == nil {
+		return nil, Permanentf(nil, "no sponsor resolver configured")
+	}
+	sp, ok := x.Sponsor(d.Sponsor)
+	if !ok {
+		return nil, Permanentf(nil, "unknown sponsor")
+	}
+	cli, rewritten, ok := sp.ApplyCLI(d.Originator)
+	if !ok {
+		return nil, Permanentf(nil, "originator CLI rejected by sponsor policy")
+	}
+	c := *d
+	c.Originator = cli
+	if rewritten {
+		c.OrigTON, c.OrigNPI = 1, 1 // international / E.164 for a sponsor DID
+	}
+	return &c, nil
 }
 
 // Dispatch delivers d. In ModeBoth the SIM delivery result decides success; a
@@ -52,16 +78,23 @@ func (x *Dispatcher) app(ctx context.Context, d *Delivery) (Result, error) {
 	if x.App == nil {
 		return Result{}, Permanentf(nil, "no application endpoint configured")
 	}
-	c := *d
+	c, err := x.applyCLI(d)
+	if err != nil {
+		return Result{}, err
+	}
 	c.Forked = d.Mode == ModeBoth
 	c.Mode = ModeApp
-	return x.App.Send(ctx, &c)
+	return x.App.Send(ctx, c)
 }
 
 // route walks the LCR candidates. A permanent failure stops immediately; a
 // transient one moves to the next peer. When every candidate failed
 // transiently the returned error is transient.
 func (x *Dispatcher) route(ctx context.Context, d *Delivery) (Result, error) {
+	d, err := x.applyCLI(d)
+	if err != nil {
+		return Result{}, err
+	}
 	order, rule, err := x.Router.Select(lcr.Request{
 		Destination: d.Destination, Originator: d.Originator, Ingress: d.Ingress, Sponsor: d.Sponsor,
 	}, x.Rand)

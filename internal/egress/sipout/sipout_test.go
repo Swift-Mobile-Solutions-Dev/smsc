@@ -113,3 +113,42 @@ func TestRejectsBadInputAndConnectFailure(t *testing.T) {
 		t.Fatal("want config error")
 	}
 }
+
+func TestServiceCentreValidated(t *testing.T) {
+	for _, sc := range []string{"", "1555x199", "+15550199", strings.Repeat("1", 21)} {
+		if _, err := New(Config{Addr: "127.0.0.1:1", Domain: "ims.example.net", ServiceCentre: sc}); err == nil {
+			t.Errorf("ServiceCentre %q accepted", sc)
+		}
+	}
+	if _, err := New(Config{Addr: "127.0.0.1:1", Domain: "ims.example.net", ServiceCentre: strings.Repeat("1", 20)}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOversizedResponseBounded(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _ = c.Read(make([]byte, 4096))
+		// An endless header line with no newline.
+		_, _ = c.Write([]byte("SIP/2.0 200 OK\r\nX: "))
+		junk := bytes.Repeat([]byte("a"), 8192)
+		for i := 0; i < 64; i++ {
+			if _, err := c.Write(junk); err != nil {
+				return
+			}
+		}
+	}()
+	_, err = newSender(t, ln.Addr().String()).Send(context.Background(), &egress.Delivery{Destination: "15550101", TPDU: []byte{1}})
+	if err == nil || egress.IsPermanent(err) {
+		t.Fatalf("want transient error, got %v", err)
+	}
+}

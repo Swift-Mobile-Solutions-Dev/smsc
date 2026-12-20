@@ -12,12 +12,18 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Swift-Mobile-Solutions-Dev/smsc/internal/egress"
+)
+
+const (
+	maxSCDigits     = 20
+	maxResponseSize = 64 << 10 // total bytes read from the next hop
 )
 
 // Config configures a Sender.
@@ -38,6 +44,9 @@ var _ egress.Sender = (*Sender)(nil)
 func New(cfg Config) (*Sender, error) {
 	if cfg.Addr == "" || cfg.Domain == "" {
 		return nil, errors.New("sipout: Addr and Domain are required")
+	}
+	if !digitsOnly(cfg.ServiceCentre) || len(cfg.ServiceCentre) > maxSCDigits {
+		return nil, errors.New("sipout: ServiceCentre must be 1-20 digits")
 	}
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 10 * time.Second
@@ -121,7 +130,7 @@ func (s *Sender) Send(ctx context.Context, d *egress.Delivery) (egress.Result, e
 	if _, err := conn.Write(append([]byte(msg), body...)); err != nil {
 		return egress.Result{}, egress.Transientf(err, "sip write")
 	}
-	br := bufio.NewReader(conn)
+	br := bufio.NewReader(io.LimitReader(conn, maxResponseSize))
 	for {
 		code, err := readStatus(br)
 		if err != nil {
