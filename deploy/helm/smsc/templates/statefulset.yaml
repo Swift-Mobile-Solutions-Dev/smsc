@@ -1,0 +1,89 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "smsc.name" . }}
+  labels:
+    {{- include "smsc.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ include "smsc.name" . }}
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "smsc.labels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "smsc.labels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ printf "%s%s" .Values.config .Values.policy | sha256sum }}
+    spec:
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        fsGroup: 65532
+      containers:
+        - name: smsc
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - -config=/etc/smsc/smsc.yaml
+            - -policy=/etc/smsc/policy.yaml
+            - -queue-driver={{ .Values.queueDriver }}
+            - -admin-addr=0.0.0.0:{{ .Values.adminPort }}
+            - -auth={{ .Values.auth }}
+          {{- if eq .Values.queueDriver "sqlite" }}
+          env:
+            - name: SMSC_QUEUE_DSN
+              value: /var/lib/smsc/queue.db
+          {{- end }}
+          {{- if .Values.existingSecret }}
+          envFrom:
+            - secretRef:
+                name: {{ .Values.existingSecret }}
+          {{- end }}
+          ports:
+            - name: admin
+              containerPort: {{ .Values.adminPort }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: admin
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: admin
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/smsc
+              readOnly: true
+            - name: data
+              mountPath: /var/lib/smsc
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "smsc.name" . }}
+        {{- if not .Values.persistence.enabled }}
+        - name: data
+          emptyDir: {}
+        {{- end }}
+  {{- if .Values.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- if .Values.persistence.storageClass }}
+        storageClassName: {{ .Values.persistence.storageClass }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.persistence.size }}
+  {{- end }}

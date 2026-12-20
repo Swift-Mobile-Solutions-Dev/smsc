@@ -25,6 +25,34 @@ An open-source (Apache 2.0), carrier-grade **SMSC & SMS LCR Router** written in 
   - Embedded Web Config GUI with RBAC/OIDC, audit log, and dry-run SMS LCR route simulator
   - PII-masked structured logging, Prometheus metrics, and Grafana dashboards
 
+## Packaging & Deployment
+
+All examples use RFC 5737 documentation addresses and test numbers only.
+
+| Artifact | Path | Notes |
+| --- | --- | --- |
+| Docker image | [`Dockerfile`](Dockerfile) | Multi-stage, static binary, distroless, runs as non-root (UID 65532) |
+| Docker Compose | [`docker-compose.yaml`](docker-compose.yaml) | YAML config, persistent SQLite queue volume, Prometheus scrape of `/metrics` |
+| systemd | [`deploy/systemd/smsc.service`](deploy/systemd/smsc.service) | `DynamicUser`, `ProtectSystem=strict`, empty capability set, syscall filter |
+| Helm chart | [`deploy/helm/smsc`](deploy/helm/smsc) | StatefulSet (PVC queue), Service, ConfigMap, optional ServiceMonitor, probes (`/healthz`, `/readyz`), resource limits |
+| Example config | [`configs/smsc.example.yaml`](configs/smsc.example.yaml), [`configs/policy.example.yaml`](configs/policy.example.yaml) | roaming-core config + SMS sponsor/egress policy |
+
+```sh
+docker compose up --build          # admin/metrics on :9090 (set SMSC_ADMIN_TOKEN first)
+helm install smsc deploy/helm/smsc # see values.yaml: config, policy, existingSecret, serviceMonitor
+```
+
+Secrets (`SMSC_ADMIN_TOKEN`, `SMSC_QUEUE_DSN`, `SMSC_CONFIG_DSN`) are read from the environment, never from flags.
+
+## End-to-End Interop Tests
+
+`go test -race -count=1 ./test/e2e/...` runs the full ingress → policy → queue → LCR → egress pipeline in-process with simulated far-end peers:
+
+- MO-SMS over MAP `MO-ForwardSM` and SIP `MESSAGE` (`RP-DATA`) routed to SMPP (`any_cli`, and `sponsor_dids_only` pass / rewrite / reject) and to MAP P2P (`SRI-for-SM` + `MT-ForwardSM`)
+- Offline SIM store-and-forward: `AbsentSubscriberSM`, then `AlertServiceCentre` triggers immediate redelivery and DLR completion
+- Binary OTA (PID, DCS, UDHI, TON/NPI and payload preserved byte-for-byte) via HTTPS and SMPP, plus MT fork to an application endpoint
+- Live config hot-reload (YAML file, HTTP config-pull and LCR table swap) with no dropped messages
+
 ## Open-Source Roaming & Breakout Suite
 
 `smsc` is part of a clean-room, Apache 2.0 Go mobile core breakout suite:

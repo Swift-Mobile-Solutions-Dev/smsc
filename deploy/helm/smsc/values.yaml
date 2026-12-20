@@ -1,0 +1,36 @@
+image:
+  repository: ghcr.io/swift-mobile-solutions-dev/smsc
+  tag: ""        # defaults to .Chart.AppVersion
+  pullPolicy: IfNotPresent
+replicaCount: 1  # the SQLite queue is single-writer; use queueDriver=pgx to scale out
+queueDriver: sqlite
+persistence:
+  enabled: true
+  size: 1Gi
+  storageClass: ""
+adminPort: 9090
+auth: token
+# Existing Secret providing SMSC_ADMIN_TOKEN (and SMSC_QUEUE_DSN for pgx).
+existingSecret: ""
+config: |
+  peers:
+    - {name: peer-a, address: "192.0.2.10:2775"}
+  routes:
+    gt:
+      - {match: "1555", peer: peer-a}
+  allowlist:
+    cidrs: ["192.0.2.0/24"]
+policy: |
+  sponsors:
+    - {name: open-sponsor, ingress: smpp, cli_policy: any_cli}
+  egress:
+    - {peer: peer-a, protocol: smpp}
+service:
+  type: ClusterIP
+serviceMonitor:
+  enabled: false
+  interval: 30s
+resources:
+  requests: {cpu: 100m, memory: 128Mi}
+  limits: {cpu: "1", memory: 512Mi}
+terminationGracePeriodSeconds: 45

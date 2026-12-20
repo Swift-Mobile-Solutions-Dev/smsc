@@ -1,0 +1,49 @@
+[Unit]
+Description=smsc - SMSC and SMS LCR daemon
+Documentation=https://github.com/Swift-Mobile-Solutions-Dev/smsc
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=smsc
+ConfigurationDirectory=smsc
+EnvironmentFile=-/etc/smsc/smsc.env
+Environment=SMSC_QUEUE_DSN=/var/lib/smsc/queue.db
+ExecStart=/usr/local/bin/smsc \
+  -config /etc/smsc/smsc.yaml \
+  -policy /etc/smsc/policy.yaml \
+  -queue-driver sqlite \
+  -admin-addr 127.0.0.1:9090
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=45s
+KillSignal=SIGTERM
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

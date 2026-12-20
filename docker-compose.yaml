@@ -1,0 +1,42 @@
+# Example: smsc with YAML config, a persistent SQLite queue volume and metrics.
+# Usage: SMSC_ADMIN_TOKEN=$(openssl rand -hex 24) docker compose up --build
+services:
+  smsc:
+    build: .
+    image: smsc:local
+    command:
+      - -config=/etc/smsc/smsc.example.yaml
+      - -policy=/etc/smsc/policy.example.yaml
+      - -queue-driver=sqlite
+      - -admin-addr=0.0.0.0:9090
+      - -auth=token
+    environment:
+      SMSC_QUEUE_DSN: /var/lib/smsc/queue.db
+      SMSC_ADMIN_TOKEN: ${SMSC_ADMIN_TOKEN:?set SMSC_ADMIN_TOKEN}
+    volumes:
+      - ./configs:/etc/smsc:ro
+      - smsc-queue:/var/lib/smsc
+    ports:
+      - "127.0.0.1:9090:9090"
+    restart: unless-stopped
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    command: ["--config.file=/etc/prometheus/prometheus.yml"]
+    configs:
+      - source: prom
+        target: /etc/prometheus/prometheus.yml
+    ports:
+      - "127.0.0.1:9091:9090"
+configs:
+  prom:
+    content: |
+      scrape_configs:
+        - job_name: smsc
+          metrics_path: /metrics
+          static_configs:
+            - targets: ["smsc:9090"]
+volumes:
+  smsc-queue:
