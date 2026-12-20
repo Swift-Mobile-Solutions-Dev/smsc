@@ -37,13 +37,20 @@ type Config struct {
 	TLS         *tls.Config
 	SystemID    string        // reported in bind responses (default "smsc")
 	IdleTimeout time.Duration // default 2m; any received PDU resets it
-	Logger      *slog.Logger
-	Drops       *ingress.Drops
+	// BindTimeout is the total time a connection may stay unbound (default 20s).
+	BindTimeout time.Duration
+	// MaxConns and MaxConnsPerIP cap concurrent connections (defaults 1024 and
+	// 64); over-limit connections are closed and counted as "conn_limit" drops.
+	MaxConns      int
+	MaxConnsPerIP int
+	Logger        *slog.Logger
+	Drops         *ingress.Drops
 }
 
 // Server accepts SMPP ESME sessions.
 type Server struct {
-	cfg Config
+	cfg   Config
+	limit *ingress.ConnLimiter
 
 	mu       sync.Mutex
 	ln       net.Listener
@@ -69,7 +76,16 @@ func NewServer(cfg Config) (*Server, error) {
 	if cfg.Drops == nil {
 		cfg.Drops = &ingress.Drops{}
 	}
-	return &Server{cfg: cfg, sessions: map[*session]struct{}{}}, nil
+	if cfg.BindTimeout <= 0 {
+		cfg.BindTimeout = 20 * time.Second
+	}
+	if cfg.MaxConns <= 0 {
+		cfg.MaxConns = 1024
+	}
+	if cfg.MaxConnsPerIP <= 0 {
+		cfg.MaxConnsPerIP = 64
+	}
+	return &Server{cfg: cfg, limit: ingress.NewConnLimiter(cfg.MaxConns, cfg.MaxConnsPerIP), sessions: map[*session]struct{}{}}, nil
 }
 
 // Serve accepts sessions on ln (wrapped in TLS if configured) until Close.
@@ -95,10 +111,17 @@ func (s *Server) Serve(ln net.Listener) error {
 			}
 			return err
 		}
-		ss := &session{srv: s, conn: c, pending: map[uint32]chan *PDU{}}
+		release, ok := s.limit.Acquire(ingress.AddrOf(c.RemoteAddr()))
+		if !ok {
+			s.cfg.Drops.Inc(ingress.ProtoSMPP, "conn_limit")
+			c.Close()
+			continue
+		}
+		ss := &session{srv: s, conn: c, release: release, started: time.Now(), pending: map[uint32]chan *PDU{}}
 		s.mu.Lock()
 		if s.closed {
 			s.mu.Unlock()
+			release()
 			c.Close()
 			return nil
 		}
@@ -159,8 +182,10 @@ const (
 )
 
 type session struct {
-	srv  *Server
-	conn net.Conn
+	srv     *Server
+	conn    net.Conn
+	release func()
+	started time.Time
 
 	wmu sync.Mutex
 
@@ -226,6 +251,7 @@ func (ss *session) run() {
 		}
 		ss.state.Store(int32(stateClosed))
 		ss.conn.Close()
+		ss.release()
 		srv.mu.Lock()
 		delete(srv.sessions, ss)
 		srv.mu.Unlock()
@@ -239,9 +265,19 @@ func (ss *session) run() {
 		}
 	}
 	for {
-		_ = ss.conn.SetReadDeadline(time.Now().Add(srv.cfg.IdleTimeout))
+		deadline := time.Now().Add(srv.cfg.IdleTimeout)
+		if bindState(ss.state.Load()) == stateOpen {
+			// Unbound peers get a fixed budget from accept; PDUs do not extend it.
+			if bd := ss.started.Add(srv.cfg.BindTimeout); bd.Before(deadline) {
+				deadline = bd
+			}
+		}
+		_ = ss.conn.SetReadDeadline(deadline)
 		p, err := ReadPDU(ss.conn)
 		if err != nil {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() && bindState(ss.state.Load()) == stateOpen {
+				srv.cfg.Drops.Inc(ingress.ProtoSMPP, "bind_timeout")
+			}
 			var le *LengthError
 			if errors.As(err, &le) {
 				srv.cfg.Drops.Inc(ingress.ProtoSMPP, "bad_length")

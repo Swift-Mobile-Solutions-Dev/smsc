@@ -3,7 +3,9 @@ package sip
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"net"
@@ -42,12 +44,19 @@ type Config struct {
 	Logger        *slog.Logger
 	Drops         *ingress.Drops
 	MaxUDPWorkers int // default 256
+	// MaxConns and MaxConnsPerIP cap concurrent stream connections (defaults
+	// 1024 and 64); over-limit connections are closed and counted as
+	// "conn_limit" drops.
+	MaxConns      int
+	MaxConnsPerIP int
 }
 
 // Server is a SIP MESSAGE ingress.
 type Server struct {
 	cfg      Config
 	nonceKey []byte
+	nonces   *nonceTracker
+	limit    *ingress.ConnLimiter
 
 	mu     sync.Mutex
 	closed bool
@@ -79,7 +88,16 @@ func NewServer(cfg Config) (*Server, error) {
 	if cfg.MaxUDPWorkers <= 0 {
 		cfg.MaxUDPWorkers = 256
 	}
-	return &Server{cfg: cfg, nonceKey: newNonceKey(), conns: map[net.Conn]struct{}{}}, nil
+	if cfg.MaxConns <= 0 {
+		cfg.MaxConns = 1024
+	}
+	if cfg.MaxConnsPerIP <= 0 {
+		cfg.MaxConnsPerIP = 64
+	}
+	return &Server{
+		cfg: cfg, nonceKey: newNonceKey(), nonces: newNonceTracker(),
+		limit: ingress.NewConnLimiter(cfg.MaxConns, cfg.MaxConnsPerIP), conns: map[net.Conn]struct{}{},
+	}, nil
 }
 
 func (s *Server) register(c func() error) bool {
@@ -172,16 +190,26 @@ func (s *Server) serveStream(ln net.Listener) error {
 			}
 			return err
 		}
+		release, ok := s.limit.Acquire(ingress.AddrOf(c.RemoteAddr()))
+		if !ok {
+			s.cfg.Drops.Inc(ingress.ProtoSIP, "conn_limit")
+			c.Close()
+			continue
+		}
 		s.mu.Lock()
 		if s.closed {
 			s.mu.Unlock()
+			release()
 			c.Close()
 			return nil
 		}
 		s.conns[c] = struct{}{}
 		s.wg.Add(1)
 		s.mu.Unlock()
-		go s.serveConn(c)
+		go func() {
+			defer release()
+			s.serveConn(c)
+		}()
 	}
 }
 
@@ -239,8 +267,13 @@ func (s *Server) authorize(r *Request, remote netip.Addr, certCN string) (string
 	}
 	now := time.Now()
 	if r.Get("authorization") != "" {
-		if user, ok := s.checkDigest(r, remote.String(), now); ok {
+		user, res := s.checkDigest(r, remote.String(), now)
+		switch res {
+		case digestOK:
 			return s.cfg.Users[user].Sponsor, nil
+		case digestReplay:
+			s.cfg.Drops.Inc(ingress.ProtoSIP, "auth_replay")
+			return "", r.Response(401, "Unauthorized", challenge(s.cfg.Realm, makeNonce(s.nonceKey, remote.String(), now)))
 		}
 		s.cfg.Drops.Inc(ingress.ProtoSIP, "auth_failed")
 		return "", r.Response(403, "Forbidden")
@@ -297,7 +330,8 @@ func (s *Server) handle(r *Request, remote netip.Addr, certCN string) (resp []by
 		s.cfg.Drops.Inc(ingress.ProtoSIP, "invalid_message")
 		return r.Response(400, "Bad Request")
 	}
-	m.Sponsor, m.Protocol, m.ID, m.Received = sponsor, ingress.ProtoSIP, ingress.NewID(), time.Now()
+	m.Sponsor, m.Protocol, m.Received = sponsor, ingress.ProtoSIP, time.Now()
+	m.DedupeKey = dedupeKey(r)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	ra := "Retry-After: " + strconv.Itoa(s.cfg.RetryAfter)
@@ -318,6 +352,18 @@ func (s *Server) handle(r *Request, remote netip.Addr, certCN string) (resp []by
 		s.cfg.Logger.Error("sip sink failure", "err", logging.Redact(err.Error()))
 		return r.Response(503, "Service Unavailable", ra)
 	}
+}
+
+// dedupeKey identifies a request across retransmissions (RFC 3261 Timer E):
+// Call-ID, CSeq, From tag and a body hash.
+func dedupeKey(r *Request) string {
+	from := r.Get("from")
+	tag := ""
+	if i := strings.Index(strings.ToLower(from), ";tag="); i >= 0 {
+		tag, _, _ = strings.Cut(from[i+5:], ";")
+	}
+	bh := sha256.Sum256(r.Body)
+	return r.Get("call-id") + "|" + r.Get("cseq") + "|" + tag + "|" + hex.EncodeToString(bh[:])
 }
 
 // originator prefers P-Asserted-Identity over From.

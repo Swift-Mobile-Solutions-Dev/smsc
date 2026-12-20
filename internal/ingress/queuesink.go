@@ -74,7 +74,11 @@ func (s *QueueSink) Accept(ctx context.Context, m *Message) error {
 		}
 	}
 	if m.ID == "" {
-		m.ID = NewID()
+		if m.DedupeKey != "" {
+			m.ID = DerivedID(m.Protocol, m.Sponsor, m.DedupeKey)
+		} else {
+			m.ID = NewID()
+		}
 	}
 	qm := &queue.Message{ID: m.ID, MSISDN: m.Destination, IMSI: m.IMSI, Originator: m.Originator, TPDU: m.TPDU}
 	if err := s.q.Submit(ctx, qm); err != nil {

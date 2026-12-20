@@ -6,6 +6,7 @@ package ingress
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"net"
@@ -26,9 +27,13 @@ const (
 // Message is one SMS accepted by an ingress adapter. TPDU is the raw SMS-SUBMIT
 // TPDU (TS 23.040) with PID, DCS, UDHI and any binary/OTA payload untouched.
 type Message struct {
-	ID       string
-	Protocol string
-	Sponsor  string
+	ID string
+	// DedupeKey, when set and ID is empty, makes the sink derive a
+	// deterministic ID from (Protocol, Sponsor, DedupeKey) so a protocol-level
+	// retransmission is rejected with ErrDuplicate instead of queued twice.
+	DedupeKey string
+	Protocol  string
+	Sponsor   string
 
 	Originator    string // digits, or alphanumeric text when OriginatorTON == 5
 	OriginatorTON uint8
@@ -66,6 +71,12 @@ type SinkFunc func(ctx context.Context, m *Message) error
 
 // Accept implements Sink.
 func (f SinkFunc) Accept(ctx context.Context, m *Message) error { return f(ctx, m) }
+
+// DerivedID returns a deterministic message ID for a retransmittable request.
+func DerivedID(proto, sponsor, key string) string {
+	h := sha256.Sum256([]byte(proto + "\x00" + sponsor + "\x00" + key))
+	return hex.EncodeToString(h[:16])
+}
 
 // NewID returns a random 128-bit message ID.
 func NewID() string {

@@ -8,6 +8,7 @@ package mapin
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/binary"
 	"encoding/hex"
@@ -16,6 +17,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -298,10 +300,12 @@ func (s *Server) toMessage(r *Request) (*ingress.Message, int) {
 		return nil, ErrUnexpectedDataValue
 	}
 	m := &ingress.Message{
-		ID: ingress.NewID(), Protocol: ingress.ProtoMAP, Sponsor: s.cfg.Sponsor, IMSI: r.IMSI,
+		Protocol: ingress.ProtoMAP, Sponsor: s.cfg.Sponsor, IMSI: r.IMSI,
 		Destination: sub.DA.Digits, DestTON: sub.DA.TON, DestNPI: sub.DA.NPI,
 		TPDU: ui, RPDA: da, RPOA: oa, Received: time.Now(),
 	}
+	th := sha256.Sum256(ui)
+	m.DedupeKey = strconv.FormatUint(uint64(r.InvokeID), 10) + "|" + hex.EncodeToString(th[:])
 	if len(oa) > 0 {
 		ton, npi, d, err := ParseAddressString(oa)
 		if err != nil {
