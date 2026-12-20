@@ -1,0 +1,42 @@
+package sms
+
+import "testing"
+
+// FuzzTPDU fuzzes the SMS-SUBMIT / SMS-DELIVER (TS 23.040) parsers.
+func FuzzTPDU(f *testing.F) {
+	f.Add([]byte{0x01, 0x00, 0x0B, 0x91, 0x51, 0x55, 0x10, 0x00, 0xF1, 0x00, 0x00, 0x02, 0xC8, 0x34})
+	f.Add([]byte{0x41, 0x00, 0x0B, 0x91, 0x51, 0x55, 0x10, 0x00, 0xF1, 0x7F, 0xF6, 0x05, 0x02, 0x70, 0x00, 0xAA, 0xBB})
+	f.Add([]byte{0x04, 0x0B, 0x91, 0x51, 0x55, 0x10, 0x00, 0xF1, 0x00, 0x00, 0x62, 0x10, 0x10, 0x00, 0x00, 0x00, 0x00, 0x01, 0x41})
+	f.Add([]byte{})
+	f.Fuzz(func(t *testing.T, b []byte) {
+		if s, err := UnmarshalSubmit(b); err == nil {
+			_, _ = s.Marshal()
+		}
+		if d, err := UnmarshalDeliver(b); err == nil {
+			_, _ = d.Marshal()
+		}
+	})
+}
+
+// FuzzUDHAndOTA fuzzes the user-data-header and binary OTA command packet
+// (TS 23.040 / TS 23.048) parsers.
+func FuzzUDHAndOTA(f *testing.F) {
+	f.Add(true, byte(0x7F), []byte{0x05, 0x00, 0x03, 0x2A, 0x02, 0x01, 'h', 'i'})
+	f.Add(true, byte(0x7F), []byte{0x02, 0x70, 0x00, 0xAA, 0xBB})
+	f.Add(false, byte(0x00), []byte("plain"))
+	f.Add(true, byte(0x00), []byte{0xFF, 0x01})
+	f.Add(true, byte(0x7F), []byte{0x00, 0x15, 0x00, 0x00, 0x00, 0x00, 0x00})
+	f.Fuzz(func(t *testing.T, udhi bool, pid byte, ud []byte) {
+		h, rest, err := SplitUserData(udhi, ud)
+		if err == nil {
+			_ = IsOTA(pid, h)
+			_, _ = h.Concat()
+			_, _ = h.Marshal()
+			_ = rest
+		}
+		if h, _, err := ParseUDH(ud); err == nil {
+			_, _ = h.Marshal()
+		}
+		_, _ = ParseCommandPacket(ud)
+	})
+}

@@ -21,6 +21,9 @@ import (
 	"github.com/Swift-Mobile-Solutions-Dev/roaming-core/pkg/telemetry"
 	"github.com/Swift-Mobile-Solutions-Dev/roaming-core/pkg/webui"
 
+	"github.com/Swift-Mobile-Solutions-Dev/smsc/internal/guard"
+	"github.com/Swift-Mobile-Solutions-Dev/smsc/internal/ingress"
+	"github.com/Swift-Mobile-Solutions-Dev/smsc/internal/metrics"
 	"github.com/Swift-Mobile-Solutions-Dev/smsc/internal/policy"
 	"github.com/Swift-Mobile-Solutions-Dev/smsc/internal/queue"
 	"github.com/Swift-Mobile-Solutions-Dev/smsc/internal/sim"
@@ -40,6 +43,13 @@ type App struct {
 	sim   *sim.Simulator
 	web   *webui.Server
 	mux   *http.ServeMux
+
+	gate                        *guard.Gate
+	sponsorRate, originatorRate *guard.Limiter
+	drops                       *ingress.Drops
+	sink                        ingress.Sink
+	metrics                     *metrics.Metrics
+	drain                       drainHooks
 }
 
 // New builds the daemon from o. Nothing is started or opened until Start.
@@ -95,6 +105,10 @@ func (a *App) Start(ctx context.Context) error {
 		return err
 	}
 	if err := reg.Register(queueCollector{a.queue}); err != nil {
+		a.Close()
+		return err
+	}
+	if err := a.buildIngress(reg); err != nil {
 		a.Close()
 		return err
 	}
@@ -194,11 +208,14 @@ func (a *App) Serve(ctx context.Context, ln net.Listener) error {
 	case <-ctx.Done():
 	}
 	a.log.Info("smsc shutting down")
+	// Drain first: ingress answers with clean backpressure while the admin
+	// server (health, metrics) stays up so the drain is observable.
+	derr := a.Drain(context.Background())
 	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	err := srv.Shutdown(shutCtx)
 	stop()
-	return err
+	return errors.Join(derr, err)
 }
 
 // Close stops providers and closes the queue. It is safe to call repeatedly.

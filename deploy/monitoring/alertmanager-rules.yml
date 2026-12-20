@@ -1,0 +1,94 @@
+# Prometheus alerting rules for smsc. Load with `rule_files:` in prometheus.yml
+# and route the `severity` label in Alertmanager.
+groups:
+  - name: smsc.ingress
+    rules:
+      - alert: SmscIngressThrottling
+        expr: sum by (protocol) (rate(smsc_ingress_drops_total{reason=~"rate_limited|originator_rate_limited|overloaded|backpressure"}[5m])) > 1
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "smsc is throttling {{ $labels.protocol }} ingress"
+          description: "Rate-limit or overload rejections above 1/s for 10m. Raise limits or add capacity."
+      - alert: SmscIngressMalformedSpike
+        expr: sum by (protocol) (rate(smsc_ingress_drops_total{reason=~"malformed.*|invalid.*|bad_length"}[5m])) > 5
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Malformed {{ $labels.protocol }} traffic spike"
+          description: "More than 5 malformed inputs/s; possible fuzzing, scanning or a broken peer."
+      - alert: SmscSpoofedCLIRejected
+        expr: sum by (sponsor) (rate(smsc_cli_policy_decisions_total{decision="reject"}[10m])) > 0.1
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "Sponsor {{ $labels.sponsor }} is sending CLIs outside its policy"
+          description: "CLI-policy rejections sustained; possible spoofing attempt or misconfigured sponsor DIDs."
+      - alert: SmscPeerNotAllowed
+        expr: sum by (protocol) (rate(smsc_ingress_drops_total{reason=~"peer_not_allowed|auth_failed|tls_handshake"}[10m])) > 0.2
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "Unauthorised {{ $labels.protocol }} peers are being refused"
+          description: "Allowlist or authentication failures sustained for 10m."
+  - name: smsc.delivery
+    rules:
+      - alert: SmscQueueBacklogGrowing
+        expr: smsc_queue_messages{state="QUEUED"} > 10000 and deriv(smsc_queue_messages{state="QUEUED"}[15m]) > 0
+        for: 15m
+        labels: {severity: critical}
+        annotations:
+          summary: "smsc store-and-forward backlog is growing"
+          description: "More than 10000 messages queued and still rising."
+      - alert: SmscQueueWaitHigh
+        expr: histogram_quantile(0.95, sum by (le) (rate(smsc_queue_wait_seconds_bucket[10m]))) > 300
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "p95 time-in-queue above 5 minutes"
+          description: "Messages wait too long before delivery; check egress peers."
+      - alert: SmscDLRLatencyHigh
+        expr: histogram_quantile(0.95, sum by (le) (rate(smsc_dlr_latency_seconds_bucket{result="delivered"}[10m]))) > 600
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "p95 delivery latency above 10 minutes"
+          description: "Time from acceptance to delivered is degraded."
+      - alert: SmscLCRFailoverRateHigh
+        expr: sum by (route) (rate(smsc_lcr_failover_total[10m])) > 0.5
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "LCR route {{ $labels.route }} is failing over frequently"
+          description: "Primary egress peer is unhealthy; traffic is shifting to fallbacks."
+      - alert: SmscEgressFailureRatio
+        expr: |
+          sum by (protocol) (rate(smsc_egress_messages_total{result!="ok"}[10m]))
+            / clamp_min(sum by (protocol) (rate(smsc_egress_messages_total[10m])), 0.001) > 0.2
+        for: 10m
+        labels: {severity: critical}
+        annotations:
+          summary: "More than 20% of {{ $labels.protocol }} deliveries are failing"
+          description: "Check the destination peer and LCR rules."
+  - name: smsc.lifecycle
+    rules:
+      - alert: SmscDraining
+        expr: smsc_draining == 1
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "smsc has been draining for over 2 minutes"
+          description: "A graceful shutdown is not completing; in-flight work may be stuck."
+      - alert: SmscDrainRequeued
+        expr: increase(smsc_drain_requeued_total[30m]) > 0
+        labels: {severity: info}
+        annotations:
+          summary: "Drain timeout returned in-flight messages to the queue"
+          description: "Raise -drain-timeout if this repeats on every deploy."
+      - alert: SmscDown
+        expr: up{job="smsc"} == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "smsc instance {{ $labels.instance }} is down"
+          description: "Prometheus cannot scrape the admin /metrics endpoint."

@@ -28,6 +28,18 @@ type Options struct {
 	RetryMaxAttempts int
 	Validity         time.Duration
 
+	// Rate limits (token buckets, messages per second; 0 disables). Burst
+	// defaults to the rate. They can be changed at runtime via App.SetRateLimits.
+	SponsorRate    float64
+	OriginatorRate float64
+	RateBurst      int
+	// Overload backpressure: queue depth (QUEUED+IN_FLIGHT) and concurrent
+	// ingress requests; 0 disables.
+	MaxPending  int
+	MaxInFlight int
+	// DrainTimeout bounds graceful SIGTERM/SIGINT drain (default 30s).
+	DrainTimeout time.Duration
+
 	AdminAddr string // health, metrics, GUI and simulator
 	LogLevel  string
 
@@ -63,6 +75,12 @@ func ParseFlags(args []string, out io.Writer) (*Options, error) {
 	fs.DurationVar(&o.RetryMax, "retry-max", time.Hour, "maximum retry delay")
 	fs.IntVar(&o.RetryMaxAttempts, "retry-max-attempts", 20, "attempts before FAILED (0 = unlimited)")
 	fs.DurationVar(&o.Validity, "validity", 24*time.Hour, "default message validity period")
+	fs.Float64Var(&o.SponsorRate, "rate-sponsor", 0, "per-sponsor token-bucket rate, messages/s (0 = unlimited)")
+	fs.Float64Var(&o.OriginatorRate, "rate-originator", 0, "per-originator token-bucket rate, messages/s (0 = unlimited)")
+	fs.IntVar(&o.RateBurst, "rate-burst", 0, "token-bucket burst (default: the rate)")
+	fs.IntVar(&o.MaxPending, "max-pending", 0, "reject new messages once QUEUED+IN_FLIGHT reaches this depth (0 = unlimited)")
+	fs.IntVar(&o.MaxInFlight, "max-inflight", 0, "cap on concurrent ingress requests (0 = unlimited)")
+	fs.DurationVar(&o.DrainTimeout, "drain-timeout", 30*time.Second, "graceful shutdown drain budget")
 	fs.StringVar(&o.AdminAddr, "admin-addr", "127.0.0.1:9090", "admin listen address")
 	fs.StringVar(&o.LogLevel, "log-level", "info", "debug, info, warn or error")
 	fs.StringVar(&o.AuthMode, "auth", "disabled", "admin auth: disabled (loopback only), token or oidc")
@@ -101,6 +119,9 @@ func (o *Options) Validate() error {
 	}
 	if o.RetryInitial <= 0 || o.Validity <= 0 {
 		return errors.New("-retry-initial and -validity must be positive")
+	}
+	if o.SponsorRate < 0 || o.OriginatorRate < 0 || o.RateBurst < 0 || o.MaxPending < 0 || o.MaxInFlight < 0 || o.DrainTimeout < 0 {
+		return errors.New("rate, burst, queue-depth, in-flight and drain-timeout limits must not be negative")
 	}
 	return nil
 }

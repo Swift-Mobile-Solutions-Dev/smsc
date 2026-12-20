@@ -208,6 +208,7 @@ func TestBackpressureAndForbiddenMapping(t *testing.T) {
 	defer c.Close()
 	sm := &SM{SrcAddr: "1", DstAddr: "15550101", ShortMessage: []byte("x")}
 	for err, want := range map[error]uint32{
+		ingress.ErrOverloaded: StatusThrottled, ingress.ErrDraining: StatusThrottled,
 		ingress.ErrBackpressure: StatusThrottled, ingress.ErrForbidden: StatusInvSrcAdr, errors.New("boom"): StatusSysErr,
 	} {
 		sink.mu.Lock()

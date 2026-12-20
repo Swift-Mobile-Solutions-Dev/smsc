@@ -225,6 +225,7 @@ func TestRejectionsAndSinkErrors(t *testing.T) {
 		t.Errorf("callback not preserved: %q", got)
 	}
 	for err, want := range map[error]int{
+		ingress.ErrOverloaded: 429, ingress.ErrDraining: 503,
 		ingress.ErrRateLimited: 429, ingress.ErrForbidden: 403, ingress.ErrMalformed: 400, errors.New("x"): 503,
 	} {
 		sink.setErr(err)

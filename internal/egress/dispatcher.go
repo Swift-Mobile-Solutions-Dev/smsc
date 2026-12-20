@@ -29,6 +29,9 @@ type Dispatcher struct {
 	// Sponsor resolves the ingress sponsor for CLI policy. It is required:
 	// with no resolver every delivery is rejected (fail-closed).
 	Sponsor func(name string) (policy.Sponsor, bool)
+	// OnFailover, when set, is called with the LCR rule name each time a
+	// transient failure moves delivery on to the next candidate.
+	OnFailover func(rule string)
 }
 
 // applyCLI enforces the sponsor CLI policy once for every egress protocol and
@@ -123,6 +126,9 @@ func (x *Dispatcher) route(ctx context.Context, d *Delivery) (Result, error) {
 			return Result{}, err
 		}
 		last = err
+		if x.OnFailover != nil {
+			x.OnFailover(rule.Name)
+		}
 		if x.Logger != nil {
 			x.Logger.Warn("egress failover", "rule", rule.Name, "peer", peer, "err", logging.Redact(err.Error()))
 		}

@@ -1,0 +1,55 @@
+{
+  "title": "smsc - SMSC & SMS LCR",
+  "uid": "smsc-overview",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "time": {"from": "now-6h", "to": "now"},
+  "refresh": "30s",
+  "tags": ["smsc", "sms"],
+  "templating": {
+    "list": [
+      {"name": "DS_PROMETHEUS", "type": "datasource", "query": "prometheus", "label": "Datasource"}
+    ]
+  },
+  "panels": [
+    {"id": 1, "type": "timeseries", "title": "Ingress messages/s by protocol and result", "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8},
+     "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+     "targets": [{"refId": "A", "expr": "sum by (protocol, result) (rate(smsc_ingress_messages_total[5m]))", "legendFormat": "{{protocol}} {{result}}"}]},
+    {"id": 2, "type": "timeseries", "title": "Egress attempts/s by protocol, route and result", "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8},
+     "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+     "targets": [{"refId": "A", "expr": "sum by (protocol, route, result) (rate(smsc_egress_messages_total[5m]))", "legendFormat": "{{protocol}} {{route}} {{result}}"}]},
+    {"id": 3, "type": "timeseries", "title": "LCR failovers/s by route", "gridPos": {"x": 0, "y": 8, "w": 8, "h": 8},
+     "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+     "targets": [{"refId": "A", "expr": "sum by (route) (rate(smsc_lcr_failover_total[5m]))", "legendFormat": "{{route}}"}]},
+    {"id": 4, "type": "timeseries", "title": "CLI policy decisions/s", "gridPos": {"x": 8, "y": 8, "w": 8, "h": 8},
+     "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+     "targets": [{"refId": "A", "expr": "sum by (sponsor, decision) (rate(smsc_cli_policy_decisions_total[5m]))", "legendFormat": "{{sponsor}} {{decision}}"}]},
+    {"id": 5, "type": "timeseries", "title": "Drops and throttles/s by protocol and reason", "gridPos": {"x": 16, "y": 8, "w": 8, "h": 8},
+     "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+     "targets": [{"refId": "A", "expr": "sum by (protocol, reason) (rate(smsc_ingress_drops_total[5m]))", "legendFormat": "{{protocol}} {{reason}}"}]},
+    {"id": 6, "type": "timeseries", "title": "Queue depth by state", "gridPos": {"x": 0, "y": 16, "w": 8, "h": 8},
+     "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+     "targets": [{"refId": "A", "expr": "smsc_queue_messages", "legendFormat": "{{state}}"}]},
+    {"id": 7, "type": "timeseries", "title": "Queue wait (age at claim) p50 / p95", "gridPos": {"x": 8, "y": 16, "w": 8, "h": 8},
+     "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"}, "fieldConfig": {"defaults": {"unit": "s"}},
+     "targets": [
+       {"refId": "A", "expr": "histogram_quantile(0.5, sum by (le) (rate(smsc_queue_wait_seconds_bucket[5m])))", "legendFormat": "p50"},
+       {"refId": "B", "expr": "histogram_quantile(0.95, sum by (le) (rate(smsc_queue_wait_seconds_bucket[5m])))", "legendFormat": "p95"}]},
+    {"id": 8, "type": "timeseries", "title": "Delivery (DLR) latency p50 / p95", "gridPos": {"x": 16, "y": 16, "w": 8, "h": 8},
+     "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"}, "fieldConfig": {"defaults": {"unit": "s"}},
+     "targets": [
+       {"refId": "A", "expr": "histogram_quantile(0.5, sum by (le, result) (rate(smsc_dlr_latency_seconds_bucket[5m])))", "legendFormat": "p50 {{result}}"},
+       {"refId": "B", "expr": "histogram_quantile(0.95, sum by (le, result) (rate(smsc_dlr_latency_seconds_bucket[5m])))", "legendFormat": "p95 {{result}}"}]},
+    {"id": 9, "type": "stat", "title": "In-flight ingress requests", "gridPos": {"x": 0, "y": 24, "w": 6, "h": 4},
+     "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+     "targets": [{"refId": "A", "expr": "smsc_ingress_inflight"}]},
+    {"id": 10, "type": "stat", "title": "Draining", "gridPos": {"x": 6, "y": 24, "w": 6, "h": 4},
+     "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+     "fieldConfig": {"defaults": {"mappings": [{"type": "value", "options": {"0": {"text": "serving"}, "1": {"text": "DRAINING"}}}]}},
+     "targets": [{"refId": "A", "expr": "smsc_draining"}]},
+    {"id": 11, "type": "stat", "title": "Requeued by drain (24h)", "gridPos": {"x": 12, "y": 24, "w": 6, "h": 4},
+     "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+     "targets": [{"refId": "A", "expr": "sum(increase(smsc_drain_requeued_total[24h]))"}]}
+  ]
+}

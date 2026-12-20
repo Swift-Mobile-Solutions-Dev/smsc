@@ -2,14 +2,16 @@ package ingress
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
-	"sync"
 	"time"
 
 	"github.com/Swift-Mobile-Solutions-Dev/roaming-core/pkg/logging"
 
+	"github.com/Swift-Mobile-Solutions-Dev/smsc/internal/guard"
 	"github.com/Swift-Mobile-Solutions-Dev/smsc/internal/policy"
 	"github.com/Swift-Mobile-Solutions-Dev/smsc/internal/queue"
 )
@@ -18,14 +20,24 @@ import (
 type QueueSinkOptions struct {
 	// Policy returns the current policy snapshot (nil fails closed).
 	Policy func() *policy.Policy
-	// MaxPending rejects with ErrBackpressure once QUEUED+IN_FLIGHT reaches it
+	// MaxPending rejects with ErrOverloaded once QUEUED+IN_FLIGHT reaches it
 	// (0 = unlimited).
 	MaxPending int
-	// RatePerSecond limits accepted messages per sponsor (0 = unlimited).
+	// RatePerSecond limits accepted messages per sponsor (0 = unlimited). It is a
+	// shorthand for SponsorRate and ignored when SponsorRate is set.
 	RatePerSecond int
-	Logger        *slog.Logger
-	Drops         *Drops
-	Now           func() time.Time
+	// SponsorRate and OriginatorRate are hot-reloadable token-bucket limiters
+	// keyed by sponsor and by sponsor+originator. Callers keep the pointer and
+	// call SetLimits on configuration reload.
+	SponsorRate, OriginatorRate *guard.Limiter
+	// Gate caps in-flight Accept calls and carries the graceful-drain state.
+	Gate *guard.Gate
+	// Audit counts CLI-policy decisions (pass, rewrite, reject) without logging
+	// any CLI or number.
+	Audit  *guard.CLIAudit
+	Logger *slog.Logger
+	Drops  *Drops
+	Now    func() time.Time
 }
 
 // QueueSink applies sponsor and CLI policy then enqueues into the
@@ -33,14 +45,6 @@ type QueueSinkOptions struct {
 type QueueSink struct {
 	q   *queue.Queue
 	opt QueueSinkOptions
-
-	mu   sync.Mutex
-	rate map[string]*window
-}
-
-type window struct {
-	start time.Time
-	n     int
 }
 
 // NewQueueSink builds a sink over q.
@@ -54,11 +58,29 @@ func NewQueueSink(q *queue.Queue, opt QueueSinkOptions) *QueueSink {
 	if opt.Drops == nil {
 		opt.Drops = &Drops{}
 	}
-	return &QueueSink{q: q, opt: opt, rate: map[string]*window{}}
+	if opt.Audit == nil {
+		opt.Audit = &guard.CLIAudit{}
+	}
+	if opt.SponsorRate == nil && opt.RatePerSecond > 0 {
+		opt.SponsorRate = guard.NewLimiter(guard.Limits{Rate: float64(opt.RatePerSecond), Burst: opt.RatePerSecond}, 0, opt.Now)
+	}
+	return &QueueSink{q: q, opt: opt}
 }
+
+// Audit exposes the CLI-policy audit counters.
+func (s *QueueSink) Audit() *guard.CLIAudit { return s.opt.Audit }
 
 // Accept implements Sink.
 func (s *QueueSink) Accept(ctx context.Context, m *Message) error {
+	if s.opt.Gate != nil {
+		done, err := s.opt.Gate.Enter()
+		if err != nil {
+			err = gateError(err)
+			s.opt.Drops.Inc(m.Protocol, dropReason(err))
+			return err
+		}
+		defer done()
+	}
 	if err := s.check(m); err != nil {
 		s.opt.Drops.Inc(m.Protocol, dropReason(err))
 		return err
@@ -70,7 +92,7 @@ func (s *QueueSink) Accept(ctx context.Context, m *Message) error {
 		}
 		if c[queue.StateQueued]+c[queue.StateInFlight] >= s.opt.MaxPending {
 			s.opt.Drops.Inc(m.Protocol, "backpressure")
-			return ErrBackpressure
+			return ErrOverloaded
 		}
 	}
 	if m.ID == "" {
@@ -92,8 +114,24 @@ func (s *QueueSink) Accept(ctx context.Context, m *Message) error {
 	return nil
 }
 
+func gateError(err error) error {
+	if errors.Is(err, guard.ErrDraining) {
+		return ErrDraining
+	}
+	return ErrOverloaded
+}
+
+// errOriginatorRate is an ErrRateLimited specialised for drop telemetry.
+var errOriginatorRate = fmt.Errorf("%w: originator", ErrRateLimited)
+
 func dropReason(err error) string {
 	switch {
+	case errors.Is(err, ErrDraining):
+		return "draining"
+	case errors.Is(err, ErrOverloaded):
+		return "overloaded"
+	case errors.Is(err, errOriginatorRate):
+		return "originator_rate_limited"
 	case errors.Is(err, ErrRateLimited):
 		return "rate_limited"
 	case errors.Is(err, ErrForbidden):
@@ -114,22 +152,32 @@ func (s *QueueSink) check(m *Message) error {
 		return ErrForbidden
 	}
 	sp, ok := pol.Sponsor(m.Sponsor)
-	if !ok || sp.Ingress != m.Protocol || !sp.AllowsCLI(m.Originator) {
+	if !ok || sp.Ingress != m.Protocol {
 		return ErrForbidden
 	}
-	if s.opt.RatePerSecond > 0 {
-		now := s.opt.Now()
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		w := s.rate[m.Sponsor]
-		if w == nil || now.Sub(w.start) >= time.Second {
-			w = &window{start: now}
-			s.rate[m.Sponsor] = w
-		}
-		if w.n >= s.opt.RatePerSecond {
-			return ErrRateLimited
-		}
-		w.n++
+	cli, rewritten, ok := sp.ApplyCLI(m.Originator)
+	switch {
+	case !ok:
+		s.opt.Audit.Record(sp.Name, sp.CLIPolicy, guard.DecisionReject)
+		return ErrForbidden
+	case rewritten:
+		s.opt.Audit.Record(sp.Name, sp.CLIPolicy, guard.DecisionRewrite)
+		// A sponsor DID is an international E.164 number (TON/NPI 1/1).
+		m.Originator, m.OriginatorTON, m.OriginatorNPI = cli, 1, 1
+	default:
+		s.opt.Audit.Record(sp.Name, sp.CLIPolicy, guard.DecisionPass)
+	}
+	if s.opt.SponsorRate != nil && !s.opt.SponsorRate.Allow(m.Sponsor) {
+		return ErrRateLimited
+	}
+	if s.opt.OriginatorRate != nil && !s.opt.OriginatorRate.Allow(m.Sponsor+"|"+originatorKey(m.Originator)) {
+		return errOriginatorRate
 	}
 	return nil
+}
+
+// originatorKey hashes the originator so limiter state never retains a raw CLI.
+func originatorKey(o string) string {
+	h := sha256.Sum256([]byte(policy.Normalize(o)))
+	return hex.EncodeToString(h[:8])
 }
