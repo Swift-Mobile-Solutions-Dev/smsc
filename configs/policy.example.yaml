@@ -1,0 +1,12 @@
+# SMS policy: ingress sponsors and the egress protocol of each routing peer.
+sponsors:
+  - {name: open-sponsor, ingress: smpp, cli_policy: any_cli}
+  - name: did-sponsor
+    ingress: sip
+    cli_policy: sponsor_dids_only
+    dids: ["+15550100", "+15550101"]
+    on_cli_mismatch: rewrite
+    fallback_did: "+15550100"
+egress:
+  - {peer: peer-a, protocol: smpp}
+  - {peer: peer-b, protocol: map}

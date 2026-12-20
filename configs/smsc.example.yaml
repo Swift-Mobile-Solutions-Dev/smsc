@@ -1,0 +1,11 @@
+# roaming-core configuration (peers, GT routes, allowlist).
+# Documentation addresses only (RFC 5737).
+peers:
+  - {name: peer-a, address: "192.0.2.10:2775"}
+  - {name: peer-b, address: "198.51.100.20:2775"}
+routes:
+  gt:
+    - {match: "1555", peer: peer-a}
+    - {match: "447700900", peer: peer-b}
+allowlist:
+  cidrs: ["192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24"]
