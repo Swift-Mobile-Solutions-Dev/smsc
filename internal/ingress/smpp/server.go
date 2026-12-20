@@ -57,6 +57,8 @@ type Server struct {
 	sessions map[*session]struct{}
 	closed   bool
 	wg       sync.WaitGroup
+
+	draining atomic.Bool // set by Drain: submit_sm is answered ESME_RTHROTTLED
 }
 
 // NewServer validates cfg and returns a Server.
@@ -367,6 +369,10 @@ func (ss *session) submit(p *PDU) bool {
 	srv := ss.srv
 	if !ss.canSubmit() {
 		return ss.reply(p, StatusInvBndSts, nil) == nil
+	}
+	if srv.draining.Load() {
+		srv.cfg.Drops.Inc(ingress.ProtoSMPP, "draining")
+		return ss.reply(p, StatusThrottled, nil) == nil
 	}
 	sm, err := parseSM(p.Body)
 	if err != nil {

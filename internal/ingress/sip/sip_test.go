@@ -199,6 +199,8 @@ func TestRejections(t *testing.T) {
 		{"backpressure", msg("tel:+15550101", "text/plain", []byte("x")), "503", func() { sink.setErr(ingress.ErrBackpressure) }},
 		{"rate", msg("tel:+15550101", "text/plain", []byte("x")), "429", func() { sink.setErr(ingress.ErrRateLimited) }},
 		{"forbidden", msg("tel:+15550101", "text/plain", []byte("x")), "403", func() { sink.setErr(ingress.ErrForbidden) }},
+		{"overloaded", msg("tel:+15550101", "text/plain", []byte("x")), "429", func() { sink.setErr(ingress.ErrOverloaded) }},
+		{"draining", msg("tel:+15550101", "text/plain", []byte("x")), "503", func() { sink.setErr(ingress.ErrDraining) }},
 	}
 	for _, tc := range cases {
 		sink.setErr(nil)

@@ -79,6 +79,11 @@ func (c *Client) readLoop() {
 			c.conn.Close()
 			return
 		}
+		if p.Command == CmdUnbind { // server-initiated unbind (graceful drain)
+			c.write(&PDU{Command: CmdUnbind | respBit, Status: StatusOK, Sequence: p.Sequence})
+			c.conn.Close()
+			return
+		}
 		if p.Command == CmdDeliverSM {
 			st := StatusOK
 			sm, err := parseSM(p.Body)

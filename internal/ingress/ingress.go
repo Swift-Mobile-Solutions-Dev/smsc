@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"sort"
@@ -62,6 +63,16 @@ var (
 	ErrForbidden    = errors.New("ingress: sponsor or originator not permitted")
 	ErrDuplicate    = errors.New("ingress: duplicate message")
 	ErrMalformed    = errors.New("ingress: malformed message")
+
+	// ErrOverloaded is returned when the queue depth or in-flight concurrency cap
+	// is hit. It matches both ErrBackpressure and ErrRateLimited so each adapter
+	// answers with its native throttle: SMPP ESME_RTHROTTLED, HTTP 429 with
+	// Retry-After, SIP 429 with Retry-After, MAP systemFailure.
+	ErrOverloaded = fmt.Errorf("ingress: overloaded: %w: %w", ErrBackpressure, ErrRateLimited)
+	// ErrDraining is returned once graceful shutdown has begun. It matches
+	// ErrBackpressure only: SMPP ESME_RTHROTTLED, HTTP/SIP 503 with Retry-After,
+	// MAP systemFailure.
+	ErrDraining = fmt.Errorf("ingress: draining: %w", ErrBackpressure)
 )
 
 // Sink receives accepted messages.
@@ -162,6 +173,29 @@ func (d *Drops) Total(proto string) (n uint64) {
 		}
 	}
 	return n
+}
+
+// DropStat is one drop counter.
+type DropStat struct {
+	Proto, Reason string
+	Count         uint64
+}
+
+// Snapshot returns every counter, sorted by protocol then reason.
+func (d *Drops) Snapshot() []DropStat {
+	d.mu.Lock()
+	out := make([]DropStat, 0, len(d.m))
+	for k, v := range d.m {
+		out = append(out, DropStat{Proto: k[0], Reason: k[1], Count: v})
+	}
+	d.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Proto != out[j].Proto {
+			return out[i].Proto < out[j].Proto
+		}
+		return out[i].Reason < out[j].Reason
+	})
+	return out
 }
 
 // Reasons lists the recorded "proto/reason" keys, sorted.
