@@ -50,6 +50,9 @@ func (x *Dispatcher) applyCLI(d *Delivery) (*Delivery, error) {
 	if rewritten {
 		c.OrigTON, c.OrigNPI = 1, 1 // international / E.164 for a sponsor DID
 	}
+	if err := alignTPDU(&c, rewritten); err != nil {
+		return nil, err
+	}
 	return &c, nil
 }
 

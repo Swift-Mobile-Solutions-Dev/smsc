@@ -3,6 +3,7 @@ package sipout
 import (
 	"bufio"
 	"bytes"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"net"
@@ -88,8 +89,27 @@ func TestDeliversRPDataWithTPDU(t *testing.T) {
 	}
 }
 
+func TestViaTransportAndNoConnectionHeader(t *testing.T) {
+	addr, got := serve(t, "200 OK")
+	if _, err := newSender(t, addr).Send(context.Background(), &egress.Delivery{Destination: "15550101", TPDU: []byte{1}}); err != nil {
+		t.Fatal(err)
+	}
+	req := <-got
+	if v := req.Get("via"); !strings.HasPrefix(v, "SIP/2.0/TCP ") {
+		t.Fatalf("via %q", v)
+	}
+	if c := req.Get("connection"); c != "" {
+		t.Fatalf("non-SIP Connection header sent: %q", c)
+	}
+	tlsSender := &Sender{cfg: Config{TLS: &tls.Config{MinVersion: tls.VersionTLS12}}}
+	if tlsSender.transport() != "TLS" {
+		t.Fatal("TLS sender must advertise SIP/2.0/TLS")
+	}
+}
+
 func TestStatusClassification(t *testing.T) {
-	for status, perm := range map[string]bool{"404 Not Found": true, "480 Temporarily Unavailable": false, "503 Service Unavailable": false, "486 Busy Here": false, "400 Bad Request": true} {
+	for status, perm := range map[string]bool{"404 Not Found": true, "480 Temporarily Unavailable": false, "503 Service Unavailable": false, "486 Busy Here": false, "400 Bad Request": true,
+		"600 Busy Everywhere": false, "603 Decline": true, "604 Does Not Exist Anywhere": true} {
 		addr, _ := serve(t, status)
 		_, err := newSender(t, addr).Send(context.Background(), &egress.Delivery{Destination: "15550101", TPDU: []byte{1}})
 		if err == nil || egress.IsPermanent(err) != perm {

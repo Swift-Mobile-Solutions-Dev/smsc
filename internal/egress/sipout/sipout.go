@@ -78,6 +78,14 @@ func bcdAddress(digits string) []byte {
 	return out
 }
 
+// transport is the Via sent-protocol transport token (RFC 3261 §18.2.1).
+func (s *Sender) transport() string {
+	if s.cfg.TLS != nil {
+		return "TLS"
+	}
+	return "TCP"
+}
+
 func token() string {
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
@@ -89,8 +97,8 @@ func digitsOnly(s string) bool {
 }
 
 // Send issues one SIP MESSAGE and interprets the final response: 2xx is
-// success; 408, 480, 486, 5xx and 6xx busy/unavailable are transient; other
-// 4xx are permanent.
+// success; 408, 480, 486, 5xx and 600 (busy everywhere) are transient; other
+// 4xx and 6xx (e.g. 603 Decline, 604 Does Not Exist Anywhere) are permanent.
 func (s *Sender) Send(ctx context.Context, d *egress.Delivery) (egress.Result, error) {
 	if !digitsOnly(d.Destination) {
 		return egress.Result{}, egress.Permanentf(nil, "invalid destination")
@@ -101,14 +109,14 @@ func (s *Sender) Send(ctx context.Context, d *egress.Delivery) (egress.Result, e
 	body := RPDataMT(0, s.cfg.ServiceCentre, d.TPDU)
 	callID := token() + "@" + s.cfg.Domain
 	msg := fmt.Sprintf("MESSAGE sip:+%s@%s SIP/2.0\r\n"+
-		"Via: SIP/2.0/TCP %s;branch=z9hG4bK%s\r\n"+
+		"Via: SIP/2.0/%s %s;branch=z9hG4bK%s\r\n"+
 		"Max-Forwards: 70\r\n"+
 		"From: <sip:smsc@%s>;tag=%s\r\n"+
 		"To: <sip:+%s@%s>\r\n"+
 		"Call-ID: %s\r\nCSeq: 1 MESSAGE\r\n"+
 		"Content-Type: application/vnd.3gpp.sms\r\n"+
-		"Content-Length: %d\r\nConnection: close\r\n\r\n",
-		d.Destination, s.cfg.Domain, s.cfg.Domain, token(), s.cfg.Domain, token(),
+		"Content-Length: %d\r\n\r\n",
+		d.Destination, s.cfg.Domain, s.transport(), s.cfg.Domain, token(), s.cfg.Domain, token(),
 		d.Destination, s.cfg.Domain, callID, len(body))
 
 	dctx, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
@@ -141,7 +149,7 @@ func (s *Sender) Send(ctx context.Context, d *egress.Delivery) (egress.Result, e
 			continue // provisional
 		case code < 300:
 			return egress.Result{Delivered: true, RemoteID: callID}, nil
-		case code == 408 || code == 480 || code == 486 || code == 503 || code >= 500:
+		case code == 408 || code == 480 || code == 486 || code == 600 || (code >= 500 && code < 600):
 			return egress.Result{}, egress.Transientf(nil, "sip status %d", code)
 		}
 		return egress.Result{}, egress.Permanentf(nil, "sip status %d", code)

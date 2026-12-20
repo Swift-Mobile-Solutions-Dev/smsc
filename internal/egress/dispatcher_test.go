@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"sync/atomic"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/Swift-Mobile-Solutions-Dev/smsc/internal/lcr"
 	"github.com/Swift-Mobile-Solutions-Dev/smsc/internal/policy"
+	"github.com/Swift-Mobile-Solutions-Dev/smsc/pkg/sms"
 )
 
 func table(t *testing.T) *lcr.Holder {
@@ -162,5 +164,66 @@ func TestCLIPolicyEnforcedBeforeAnySender(t *testing.T) {
 	nr := &Dispatcher{Router: table(t), Peers: map[string]Sender{"p1": rec}}
 	if _, err := nr.Dispatch(context.Background(), &Delivery{Destination: "15550100"}); !IsPermanent(err) {
 		t.Fatal("nil resolver must fail closed")
+	}
+}
+
+// The TPDU's TP-OA must agree with the permitted CLI for every TPDU-carrying
+// egress (MAP, SIP, HTTP): a spoofed TP-OA is rejected, a policy rewrite is
+// applied to the copied TPDU, and PID/DCS/UDH/user data are untouched.
+func TestTPDUOriginatorEnforced(t *testing.T) {
+	dids := policy.Sponsor{Name: "s", CLIPolicy: policy.SponsorDIDsOnly, DIDs: []string{"+15550101"}}
+	rw := policy.Sponsor{Name: "r", CLIPolicy: policy.SponsorDIDsOnly, DIDs: []string{"+15550101"},
+		OnCLIMismatch: policy.MismatchRewrite, FallbackDID: "+15550101"}
+	resolve := func(n string) (policy.Sponsor, bool) {
+		if n == "r" {
+			return rw, true
+		}
+		return dids, true
+	}
+	ud := []byte{0x02, 0x70, 0x00, 0xAA}
+	mkTPDU := func(oa string) []byte {
+		b, err := (&sms.Deliver{OA: sms.Address{TON: 1, NPI: 1, Digits: oa}, PID: 0x7F, DCS: 0xF6, UDHI: true,
+			SCTS: [7]byte{1, 2, 3, 4, 5, 6, 7}, UDL: 4, UD: ud}).Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	var got *Delivery
+	rec := SenderFunc(func(_ context.Context, d *Delivery) (Result, error) { got = d; return Result{}, nil })
+	// The recording peers stand in for the TPDU-carrying MAP, SIP and HTTP senders.
+	mk := func() *Dispatcher {
+		got = nil
+		return &Dispatcher{Sponsor: resolve, Router: table(t),
+			Peers: map[string]Sender{"p1": rec, "p2": rec, "p3": rec}, App: rec}
+	}
+	for _, mode := range []Mode{ModeSIM, ModeApp} {
+		_, err := mk().Dispatch(context.Background(), &Delivery{Destination: "15550100", Sponsor: "s",
+			Originator: "15550101", TPDU: mkTPDU("15550999"), Mode: mode})
+		if !IsPermanent(err) || got != nil {
+			t.Fatalf("mode %q spoof: err=%v sent=%v", mode, err, got != nil)
+		}
+		in := mkTPDU("15550101")
+		if _, err := mk().Dispatch(context.Background(), &Delivery{Destination: "15550100", Sponsor: "s",
+			Originator: "15550101", TPDU: in, Mode: mode}); err != nil || !bytes.Equal(got.TPDU, in) {
+			t.Fatalf("mode %q match: err=%v", mode, err)
+		}
+		if _, err := mk().Dispatch(context.Background(), &Delivery{Destination: "15550100", Sponsor: "s",
+			Originator: "15550101", TPDU: []byte{0x01, 0x02}, Mode: mode}); !IsPermanent(err) {
+			t.Fatalf("mode %q garbage: %v", mode, err)
+		}
+		orig := mkTPDU("15550999")
+		if _, err := mk().Dispatch(context.Background(), &Delivery{Destination: "15550100", Sponsor: "r",
+			Originator: "15550999", TPDU: orig, Mode: mode}); err != nil {
+			t.Fatal(err)
+		}
+		dl, err := sms.UnmarshalDeliver(got.TPDU)
+		if err != nil || dl.OA.Digits != "15550101" || dl.OA.TON != 1 || dl.OA.NPI != 1 ||
+			dl.PID != 0x7F || dl.DCS != 0xF6 || !dl.UDHI || dl.UDL != 4 || !bytes.Equal(dl.UD, ud) {
+			t.Fatalf("mode %q rewrite: %+v err=%v", mode, dl, err)
+		}
+		if !bytes.Equal(orig, mkTPDU("15550999")) {
+			t.Fatal("caller's TPDU mutated")
+		}
 	}
 }
