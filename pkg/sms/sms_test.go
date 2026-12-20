@@ -150,6 +150,41 @@ func TestDeliverRoundTrip(t *testing.T) {
 	}
 }
 
+func TestCompressedGSM7UDLCountsOctets(t *testing.T) {
+	ud := bytes.Repeat([]byte{0xA5}, 100)
+	s := &Submit{MR: 1, DA: Address{TON: TONInternat, NPI: NPIISDN, Digits: "15550101"},
+		DCS: 0x20, UDL: 100, UD: ud}
+	raw, err := s.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := UnmarshalSubmit(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := got.Marshal(); err != nil || !bytes.Equal(raw, again) {
+		t.Fatalf("submit re-encode: %v", err)
+	}
+	d := &Deliver{OA: Address{TON: TONInternat, NPI: NPIISDN, Digits: "15550102"},
+		DCS: 0x20, UDL: 100, UD: ud}
+	raw, err = d.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gd, err := UnmarshalDeliver(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := gd.Marshal(); err != nil || !bytes.Equal(raw, again) {
+		t.Fatalf("deliver re-encode: %v", err)
+	}
+	// 140 octets is the maximum; 141 is rejected.
+	big := &Submit{DA: s.DA, DCS: 0x20, UDL: 141, UD: bytes.Repeat([]byte{1}, 141)}
+	if _, err := big.Marshal(); err == nil {
+		t.Fatal("expected UDL > 140 octets to fail")
+	}
+}
+
 func TestMalformedTPDUsDoNotPanic(t *testing.T) {
 	good, _ := (&Submit{DA: Address{TON: 1, NPI: 1, Digits: "15550100"}, DCS: DCSBinary8, UDL: 2, UD: []byte{1, 2}}).Marshal()
 	for i := 0; i <= len(good); i++ {

@@ -38,20 +38,23 @@ type Deliver struct {
 	UD                 []byte
 }
 
-// userDataLen returns the number of octets that a UDL announces.
+// userDataLen returns the number of octets that a UDL announces. UDL counts
+// septets only for uncompressed GSM 7-bit data; otherwise it counts octets
+// (TS 23.040 §9.2.3.16, TS 23.038 §4).
 func userDataLen(dcs, udl byte) int {
-	if a, _ := DCSAlphabet(dcs); a == AlphabetGSM7 {
+	if a, compressed := DCSAlphabet(dcs); a == AlphabetGSM7 && !compressed {
 		return (int(udl)*7 + 7) / 8
 	}
 	return int(udl)
 }
 
 func checkUserData(dcs, udl byte, ud []byte) error {
-	a, _ := DCSAlphabet(dcs)
-	if a == AlphabetGSM7 && udl > 160 {
+	a, compressed := DCSAlphabet(dcs)
+	septets := a == AlphabetGSM7 && !compressed
+	if septets && udl > 160 {
 		return errors.New("sms: UDL exceeds 160 septets")
 	}
-	if a != AlphabetGSM7 && udl > 140 {
+	if !septets && udl > 140 {
 		return errors.New("sms: UDL exceeds 140 octets")
 	}
 	if want := userDataLen(dcs, udl); want != len(ud) {
