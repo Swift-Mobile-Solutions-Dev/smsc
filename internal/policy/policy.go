@@ -26,7 +26,17 @@ type Sponsor struct {
 	Ingress   string   `yaml:"ingress" json:"ingress"` // smpp, sip, map, http
 	CLIPolicy string   `yaml:"cli_policy" json:"cli_policy"`
 	DIDs      []string `yaml:"dids,omitempty" json:"dids,omitempty"`
+	// OnCLIMismatch applies to sponsor_dids_only when the sender CLI is not a
+	// sponsor DID: "reject" (default, fail-closed) or "rewrite" to FallbackDID.
+	OnCLIMismatch string `yaml:"on_cli_mismatch,omitempty" json:"on_cli_mismatch,omitempty"`
+	FallbackDID   string `yaml:"fallback_did,omitempty" json:"fallback_did,omitempty"`
 }
+
+// CLI mismatch actions.
+const (
+	MismatchReject  = "reject"
+	MismatchRewrite = "rewrite"
+)
 
 // Egress states which protocol reaches a routing peer (by roaming-core peer name).
 type Egress struct {
@@ -76,6 +86,10 @@ func (p *Policy) Validate() error {
 			return fmt.Errorf("policy: sponsor %q has invalid cli_policy %q", s.Name, s.CLIPolicy)
 		case s.CLIPolicy == SponsorDIDsOnly && len(s.DIDs) == 0:
 			return fmt.Errorf("policy: sponsor %q needs dids for sponsor_dids_only", s.Name)
+		case s.OnCLIMismatch != "" && s.OnCLIMismatch != MismatchReject && s.OnCLIMismatch != MismatchRewrite:
+			return fmt.Errorf("policy: sponsor %q has invalid on_cli_mismatch %q", s.Name, s.OnCLIMismatch)
+		case s.OnCLIMismatch == MismatchRewrite && !s.hasDID(s.FallbackDID):
+			return fmt.Errorf("policy: sponsor %q fallback_did must be one of its dids", s.Name)
 		}
 		seen[s.Name] = true
 	}
@@ -112,6 +126,32 @@ func (p *Policy) EgressProtocol(peer string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+func (s Sponsor) hasDID(n string) bool {
+	n = Normalize(n)
+	if n == "" {
+		return false
+	}
+	for _, d := range s.DIDs {
+		if Normalize(d) == n {
+			return true
+		}
+	}
+	return false
+}
+
+// ApplyCLI enforces the sponsor CLI policy on an originator. It returns the
+// CLI to use and whether it was rewritten; ok is false when the message must be
+// rejected (fail-closed).
+func (s Sponsor) ApplyCLI(originator string) (cli string, rewritten, ok bool) {
+	if s.AllowsCLI(originator) {
+		return originator, false, true
+	}
+	if s.CLIPolicy == SponsorDIDsOnly && s.OnCLIMismatch == MismatchRewrite && s.hasDID(s.FallbackDID) {
+		return Normalize(s.FallbackDID), true, true
+	}
+	return "", false, false
 }
 
 // AllowsCLI applies the sponsor's CLI policy to an originator address.

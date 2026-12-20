@@ -95,7 +95,12 @@ func (c *Client) readLoop() {
 		ch := c.pending[p.Sequence]
 		c.pmu.Unlock()
 		if ch != nil {
-			ch <- p
+			// Non-blocking: drop duplicate or unsolicited responses so a
+			// misbehaving peer cannot wedge the read loop.
+			select {
+			case ch <- p:
+			default:
+			}
 		}
 	}
 }
@@ -170,6 +175,9 @@ func (c *Client) Unbind(ctx context.Context) error {
 	c.Close()
 	return err
 }
+
+// Done is closed once the session's read loop has ended.
+func (c *Client) Done() <-chan struct{} { return c.done }
 
 // Close drops the connection.
 func (c *Client) Close() { c.conn.Close() }
