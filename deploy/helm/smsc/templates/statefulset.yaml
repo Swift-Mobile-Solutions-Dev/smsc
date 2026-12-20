@@ -32,9 +32,11 @@ spec:
             - -queue-driver={{ .Values.queueDriver }}
             - -admin-addr=0.0.0.0:{{ .Values.adminPort }}
             - -auth={{ .Values.auth }}
+          {{- if eq .Values.queueDriver "sqlite" }}
           env:
             - name: SMSC_QUEUE_DSN
               value: /var/lib/smsc/queue.db
+          {{- end }}
           {{- if .Values.existingSecret }}
           envFrom:
             - secretRef:

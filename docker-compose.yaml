@@ -1,4 +1,5 @@
 # Example: smsc with YAML config, a persistent SQLite queue volume and metrics.
+# Usage: SMSC_ADMIN_TOKEN=$(openssl rand -hex 24) docker compose up --build
 services:
   smsc:
     build: .
@@ -11,24 +12,24 @@ services:
       - -auth=token
     environment:
       SMSC_QUEUE_DSN: /var/lib/smsc/queue.db
-      SMSC_ADMIN_TOKEN: change-me
+      SMSC_ADMIN_TOKEN: ${SMSC_ADMIN_TOKEN:?set SMSC_ADMIN_TOKEN}
     volumes:
       - ./configs:/etc/smsc:ro
       - smsc-queue:/var/lib/smsc
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     restart: unless-stopped
     read_only: true
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
   prometheus:
-    image: prom/prometheus:latest
+    image: prom/prometheus:v2.55.1
     command: ["--config.file=/etc/prometheus/prometheus.yml"]
     configs:
       - source: prom
         target: /etc/prometheus/prometheus.yml
     ports:
-      - "9091:9090"
+      - "127.0.0.1:9091:9090"
 configs:
   prom:
     content: |
