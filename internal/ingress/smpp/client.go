@@ -171,5 +171,8 @@ func (c *Client) Unbind(ctx context.Context) error {
 	return err
 }
 
+// Done is closed once the session's read loop has ended.
+func (c *Client) Done() <-chan struct{} { return c.done }
+
 // Close drops the connection.
 func (c *Client) Close() { c.conn.Close() }

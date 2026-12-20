@@ -2,6 +2,41 @@ package policy
 
 import "testing"
 
+func TestApplyCLI(t *testing.T) {
+	base := Sponsor{Name: "s", Ingress: "smpp", CLIPolicy: SponsorDIDsOnly, DIDs: []string{"+15550101"}}
+	if cli, rw, ok := base.ApplyCLI("15550101"); !ok || rw || cli != "15550101" {
+		t.Fatal("pass", cli, rw, ok)
+	}
+	if _, _, ok := base.ApplyCLI("15550999"); ok {
+		t.Fatal("default mismatch must reject")
+	}
+	rewr := base
+	rewr.OnCLIMismatch, rewr.FallbackDID = MismatchRewrite, "+15550101"
+	if cli, rw, ok := rewr.ApplyCLI("15550999"); !ok || !rw || cli != "15550101" {
+		t.Fatal("rewrite", cli, rw, ok)
+	}
+	if cli, rw, ok := (Sponsor{CLIPolicy: AnyCLI}).ApplyCLI("anything"); !ok || rw || cli != "anything" {
+		t.Fatal("any_cli")
+	}
+}
+
+func TestMismatchValidation(t *testing.T) {
+	good := Sponsor{Name: "s", Ingress: "smpp", CLIPolicy: SponsorDIDsOnly, DIDs: []string{"15550101"}, OnCLIMismatch: MismatchRewrite, FallbackDID: "15550101"}
+	if err := (&Policy{Sponsors: []Sponsor{good}}).Validate(); err != nil {
+		t.Fatal(err)
+	}
+	bad := good
+	bad.FallbackDID = "15550999" // not one of the sponsor's DIDs
+	if (&Policy{Sponsors: []Sponsor{bad}}).Validate() == nil {
+		t.Fatal("fallback outside DID pool must be invalid")
+	}
+	bad = good
+	bad.OnCLIMismatch = "bogus"
+	if (&Policy{Sponsors: []Sponsor{bad}}).Validate() == nil {
+		t.Fatal("bogus action must be invalid")
+	}
+}
+
 func TestParseAndValidate(t *testing.T) {
 	good := `
 sponsors:
