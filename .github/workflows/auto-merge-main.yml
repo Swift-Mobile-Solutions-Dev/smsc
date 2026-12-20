@@ -1,0 +1,71 @@
+name: Auto-merge to main
+
+on:
+  workflow_run:
+    workflows: ["CI", "Claude review"]
+    types: [completed]
+  check_suite:
+    types: [completed]
+  check_run:
+    types: [completed]
+  pull_request:
+    types: [labeled, ready_for_review, synchronize, reopened]
+    branches: [main]
+  status: {}
+
+concurrency:
+  group: auto-merge-main-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_sha || github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  auto-merge:
+    name: auto-merge
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      checks: read
+      statuses: read
+    steps:
+      - name: Merge eligible PRs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SELF_JOB: auto-merge
+        run: |
+          set -euo pipefail
+          prs=$(gh api "repos/$REPO/pulls?state=open&base=main&per_page=50" \
+            --jq '.[] | select(.draft == false and .head.repo.full_name == env.REPO) | .number')
+          for pr in $prs; do
+            info=$(gh api "repos/$REPO/pulls/$pr")
+            labels=$(jq -r '[.labels[].name] | join(",")' <<<"$info")
+            case ",$labels," in *,auto-merge,*) ;; *) continue ;; esac
+            case ",$labels," in *,hold,*) echo "PR #$pr has hold label; skipping."; continue ;; esac
+
+            head_sha=$(jq -r '.head.sha' <<<"$info")
+            head_ref=$(jq -r '.head.ref' <<<"$info")
+            title=$(jq -r '.title' <<<"$info")
+
+            runs=$(gh api --paginate "repos/$REPO/commits/$head_sha/check-runs?per_page=100" \
+              --jq '.check_runs[] | [.name, .status, (.conclusion // "")] | @tsv')
+            ci_ok=$(awk -F'\t' '$1=="ci" && $2=="completed" && $3=="success"' <<<"$runs")
+            rev_ok=$(awk -F'\t' '$1=="claude-review" && $2=="completed" && $3=="success"' <<<"$runs")
+            pending=$(awk -F'\t' -v self="$SELF_JOB" '$1!=self && $2!="completed"' <<<"$runs")
+            failed=$(awk -F'\t' -v self="$SELF_JOB" '$1!=self && $2=="completed" && $3!~/^(success|skipped|neutral)$/' <<<"$runs")
+
+            if [ -z "$ci_ok" ] || [ -z "$rev_ok" ] || [ -n "$pending" ] || [ -n "$failed" ]; then
+              echo "PR #$pr not ready yet (ci=${ci_ok:+ok} review=${rev_ok:+ok} pending=${pending:+yes} failed=${failed:+yes})."
+              continue
+            fi
+
+            echo "Squash-merging PR #$pr ($head_sha)..."
+            if gh api -X PUT "repos/$REPO/pulls/$pr/merge" -f merge_method=squash -f sha="$head_sha" \
+                 -f commit_title="$title (#$pr)" --jq '"merged \(.sha)"'; then
+              gh api -X POST "repos/$REPO/issues/$pr/comments" \
+                -f body="Auto-merged into `main` after `ci` and `claude-review` passed on `${head_sha:0:9}`." >/dev/null || true
+              case "$head_ref" in claude/*) gh api -X DELETE "repos/$REPO/git/refs/heads/$head_ref" >/dev/null 2>&1 || true ;; esac
+            else
+              echo "Merge refused for PR #$pr (conflict or head moved)."
+            fi
+          done
