@@ -95,7 +95,12 @@ func (c *Client) readLoop() {
 		ch := c.pending[p.Sequence]
 		c.pmu.Unlock()
 		if ch != nil {
-			ch <- p
+			// Non-blocking: drop duplicate or unsolicited responses so a
+			// misbehaving peer cannot wedge the read loop.
+			select {
+			case ch <- p:
+			default:
+			}
 		}
 	}
 }
