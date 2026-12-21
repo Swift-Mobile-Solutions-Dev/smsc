@@ -18,7 +18,10 @@ const (
 	SponsorDIDsOnly = "sponsor_dids_only"
 )
 
-var protocols = map[string]bool{"smpp": true, "sip": true, "map": true, "http": true}
+// ProtoMAPMORelay is the outbound MAP MO-ForwardSM relay egress (zero-GT hairpin).
+const ProtoMAPMORelay = "map_mo_relay"
+
+var protocols = map[string]bool{"smpp": true, "sip": true, "map": true, "http": true, ProtoMAPMORelay: true}
 
 // Sponsor is an authorised ingress customer.
 type Sponsor struct {
@@ -42,6 +45,8 @@ const (
 type Egress struct {
 	Peer     string `yaml:"peer" json:"peer"`
 	Protocol string `yaml:"protocol" json:"protocol"`
+	// TargetSMSCGT is the sponsor SMSC global title (RP-DA); required for map_mo_relay.
+	TargetSMSCGT string `yaml:"target_smsc_gt,omitempty" json:"target_smsc_gt,omitempty"`
 }
 
 // Policy is the SMS policy document. It implements config.Validator.
@@ -102,6 +107,8 @@ func (p *Policy) Validate() error {
 			return fmt.Errorf("policy: duplicate egress for peer %q", e.Peer)
 		case !protocols[e.Protocol]:
 			return fmt.Errorf("policy: egress %q has invalid protocol %q", e.Peer, e.Protocol)
+		case e.Protocol == ProtoMAPMORelay && Normalize(e.TargetSMSCGT) == "":
+			return fmt.Errorf("policy: egress %q (map_mo_relay) requires target_smsc_gt", e.Peer)
 		}
 		eg[e.Peer] = true
 	}

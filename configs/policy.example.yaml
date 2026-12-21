@@ -10,3 +10,6 @@ sponsors:
 egress:
   - {peer: peer-a, protocol: smpp}
   - {peer: peer-b, protocol: map}
+  # Zero-GT MO-SMS hairpin: relay the MO-SMS back to the sponsor's SMSC over
+  # outbound MAP MO-ForwardSM (RP-DA = target_smsc_gt, RP-OA = subscriber MSISDN).
+  - {peer: sponsor-smsc, protocol: map_mo_relay, target_smsc_gt: "15550199"}

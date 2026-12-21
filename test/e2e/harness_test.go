@@ -91,6 +91,12 @@ func route(t *testing.T, prefix string, peers ...string) *lcr.Table {
 // proves that redelivery was triggered by an event, not by the backoff timer.
 func newStack(t *testing.T, table *lcr.Table, peers map[string]egress.Sender, mode egress.Mode, retry time.Duration, app egress.Sender) *stack {
 	t.Helper()
+	return newStackBuild(t, table, peers, mode, retry, app, nil)
+}
+
+// newStackBuild is newStack with an optional delivery builder (default: MT).
+func newStackBuild(t *testing.T, table *lcr.Table, peers map[string]egress.Sender, mode egress.Mode, retry time.Duration, app egress.Sender, build func(*stack, *queue.Message) (*egress.Delivery, error)) *stack {
+	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	s := &stack{t: t, Drops: &ingress.Drops{}, Table: &lcr.Holder{}, Mode: mode, sponsors: map[string]string{}}
 	s.Table.Store(table)
@@ -123,7 +129,11 @@ func newStack(t *testing.T, table *lcr.Table, peers map[string]egress.Sender, mo
 		Router: s.Table, Peers: peers, App: app, Logger: logger, Rand: func() float64 { return 0 },
 		Sponsor: func(n string) (policy.Sponsor, bool) { return s.Pol.Load().Sponsor(n) },
 	}
-	s.Run = &delivery.Runner{Queue: s.Q, Dispatcher: disp, Build: s.build, Poll: 5 * time.Millisecond, Logger: logger}
+	b := s.build
+	if build != nil {
+		b = func(m *queue.Message) (*egress.Delivery, error) { return build(s, m) }
+	}
+	s.Run = &delivery.Runner{Queue: s.Q, Dispatcher: disp, Build: b, Poll: 5 * time.Millisecond, Logger: logger}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { s.Run.Run(ctx); close(done) }()
@@ -163,6 +173,13 @@ func (s *stack) build(m *queue.Message) (*egress.Delivery, error) {
 		d.ESMClass = 0x40
 	}
 	return d, nil
+}
+
+// sponsor returns the sponsor that submitted message id.
+func (s *stack) sponsor(id string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sponsors[id]
 }
 
 // ids returns the accepted message IDs.

@@ -44,11 +44,27 @@ helm install smsc deploy/helm/smsc # see values.yaml: config, policy, existingSe
 
 Secrets (`SMSC_ADMIN_TOKEN`, `SMSC_QUEUE_DSN`, `SMSC_CONFIG_DSN`) are read from the environment, never from flags.
 
+## Zero-GT MO-SMS Hairpin (`map_mo_relay`)
+
+`smsc` can serve a sponsor without owning an IR.21-routable Global Title:
+
+1. A subscriber's native `MAP MO-ForwardSM` reaches `ss7-stp`, addressed to the sponsor's existing SMSC GT, and is handed to `smsc` through the MAP ingress.
+2. With `ModeBoth`, `smsc` forks a copy to the application endpoint (HTTPS webhook, SIP or SMPP); a failed app copy is logged and never fails the relay.
+3. The B-leg is relayed back to the sponsor's SMSC over outbound `MAP MO-ForwardSM` (`mapout.MORelaySender`): `RP-DA` is the configured `target_smsc_gt`, `RP-OA` is the (CLI-checked) subscriber MSISDN, and the original TPDU (TON/NPI, PID, DCS, UDHI, binary/concatenated/OTA) is passed through untouched. `SRI-for-SM` and `MT-ForwardSM` are skipped, so the sponsor's SMSC does the HLR lookup and termination with its own GT.
+
+```yaml
+egress:
+  - {peer: sponsor-smsc, protocol: map_mo_relay, target_smsc_gt: "15550199"}  # documentation test GT
+```
+
+Retry classes match MAP P2P: system failure, SC congestion, equipment protocol error and transport errors are transient; other MAP errors are permanent. Set `Delivery.MORelay` when building the delivery so the SMS-SUBMIT TPDU is carried verbatim.
+
 ## End-to-End Interop Tests
 
 `go test -race -count=1 ./test/e2e/...` runs the full ingress → policy → queue → LCR → egress pipeline in-process with simulated far-end peers:
 
 - MO-SMS over MAP `MO-ForwardSM` and SIP `MESSAGE` (`RP-DATA`) routed to SMPP (`any_cli`, and `sponsor_dids_only` pass / rewrite / reject) and to MAP P2P (`SRI-for-SM` + `MT-ForwardSM`)
+- Zero-GT MO hairpin: inbound `MO-ForwardSM` forked to an HTTPS app webhook and relayed over outbound `MO-ForwardSM` to the sponsor SMSC GT, with no `SRI-for-SM` / `MT-ForwardSM`
 - Offline SIM store-and-forward: `AbsentSubscriberSM`, then `AlertServiceCentre` triggers immediate redelivery and DLR completion
 - Binary OTA (PID, DCS, UDHI, TON/NPI and payload preserved byte-for-byte) via HTTPS and SMPP, plus MT fork to an application endpoint
 - Live config hot-reload (YAML file, HTTP config-pull and LCR table swap) with no dropped messages
