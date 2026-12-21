@@ -75,6 +75,7 @@ egress:
 		"sponsors: [{name: a, ingress: smpp, cli_policy: sponsor_dids_only}]",
 		"egress: [{peer: '', protocol: smpp}]",
 		"egress: [{peer: p, protocol: nope}]",
+		"egress: [{peer: p, protocol: map_mo_relay}]",
 		"egress: [{peer: p, protocol: smpp},{peer: p, protocol: sip}]",
 	}
 	for _, y := range bad {

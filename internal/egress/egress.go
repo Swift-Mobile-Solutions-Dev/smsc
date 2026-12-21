@@ -91,6 +91,10 @@ type Delivery struct {
 	OTA         bool   // binary OTA command packet
 	Mode        Mode   // MT fork policy; empty means SIM
 	Forked      bool   // set by the dispatcher on the app copy of a fork
+	// MORelay marks an MO-SMS relay: TPDU is the original SMS-SUBMIT carried
+	// verbatim, so it is not aligned to the (possibly rewritten) CLI; the CLI
+	// travels as RP-OA instead.
+	MORelay bool
 }
 
 // Result is a successful hand-off.
